@@ -1182,7 +1182,30 @@ Status DBImpl::Scan(
 
 Status DBImpl::DeleteRange(const WriteOptions& options,
                            const Slice& start_key, const Slice& end_key) {
-  return Status::OK();  // TODO: implement in Step 15-16
+  // Step 1: Scan for all keys in [start_key, end_key)
+  std::vector<std::string> keys_to_delete;
+  {
+    ReadOptions read_options;
+    Iterator* iter = NewIterator(read_options);
+    for (iter->Seek(start_key);
+         iter->Valid() && user_comparator()->Compare(iter->key(), end_key) < 0;
+         iter->Next()) {
+      keys_to_delete.push_back(iter->key().ToString());
+    }
+    Status s = iter->status();
+    delete iter;
+    if (!s.ok()) return s;
+  }
+
+  // Step 2: If nothing to delete, return OK
+  if (keys_to_delete.empty()) return Status::OK();
+
+  // Step 3: Batch-delete all found keys (writes tombstones atomically)
+  WriteBatch batch;
+  for (const std::string& key : keys_to_delete) {
+    batch.Delete(key);
+  }
+  return Write(options, &batch);
 }
 
 Iterator* DBImpl::NewIterator(const ReadOptions& options) {
