@@ -1180,6 +1180,11 @@ Status DBImpl::Scan(
   return s;
 }
 
+Status DBImpl::DeleteRange(const WriteOptions& options,
+                           const Slice& start_key, const Slice& end_key) {
+  return Status::OK();  // TODO: implement in Step 15-16
+}
+
 Iterator* DBImpl::NewIterator(const ReadOptions& options) {
   SequenceNumber latest_snapshot;
   uint32_t seed;

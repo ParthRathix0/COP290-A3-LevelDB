@@ -2138,6 +2138,10 @@ class ModelDB : public DB {
     delete iter;
     return s;
   }
+  Status DeleteRange(const WriteOptions& options, const Slice& start_key,
+                     const Slice& end_key) override {
+    return Status::OK();  // TODO: implement in Step 17
+  }
   Iterator* NewIterator(const ReadOptions& options) override {
     if (options.snapshot == nullptr) {
       KVMap* saved = new KVMap;
