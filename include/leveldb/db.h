@@ -7,6 +7,9 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "leveldb/export.h"
 #include "leveldb/iterator.h"
@@ -86,6 +89,13 @@ class LEVELDB_EXPORT DB {
   // May return some other Status on an error.
   virtual Status Get(const ReadOptions& options, const Slice& key,
                      std::string* value) = 0;
+
+  // Return all key-value pairs whose keys fall within [start_key, end_key).
+  // Results are stored in *result in sorted key order.
+  // If no keys exist in the range, *result will be empty.
+  virtual Status Scan(const ReadOptions& options, const Slice& start_key,
+                      const Slice& end_key,
+                      std::vector<std::pair<std::string, std::string>>* result) = 0;
 
   // Return a heap-allocated iterator over the contents of the database.
   // The result of NewIterator() is initially invalid (caller must
