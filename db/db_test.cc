@@ -2140,7 +2140,17 @@ class ModelDB : public DB {
   }
   Status DeleteRange(const WriteOptions& options, const Slice& start_key,
                      const Slice& end_key) override {
-    return Status::OK();  // TODO: implement in Step 17
+    std::vector<std::string> keys;
+    ReadOptions ro;
+    Iterator* iter = NewIterator(ro);
+    for (iter->Seek(start_key); iter->Valid() && iter->key().compare(end_key) < 0;
+         iter->Next()) {
+      keys.push_back(iter->key().ToString());
+    }
+    delete iter;
+    WriteBatch batch;
+    for (const auto& k : keys) batch.Delete(k);
+    return Write(options, &batch);
   }
   Iterator* NewIterator(const ReadOptions& options) override {
     if (options.snapshot == nullptr) {
