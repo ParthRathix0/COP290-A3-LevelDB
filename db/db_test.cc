@@ -2125,6 +2125,33 @@ class ModelDB : public DB {
     assert(false);  // Not implemented
     return Status::NotFound(key);
   }
+  Status Scan(const ReadOptions& options, const Slice& start_key,
+              const Slice& end_key,
+              std::vector<std::pair<std::string, std::string>>* result) override {
+    result->clear();
+    Iterator* iter = NewIterator(options);
+    for (iter->Seek(start_key); iter->Valid() && iter->key().compare(end_key) < 0;
+         iter->Next()) {
+      result->emplace_back(iter->key().ToString(), iter->value().ToString());
+    }
+    Status s = iter->status();
+    delete iter;
+    return s;
+  }
+  Status DeleteRange(const WriteOptions& options, const Slice& start_key,
+                     const Slice& end_key) override {
+    std::vector<std::string> keys;
+    ReadOptions ro;
+    Iterator* iter = NewIterator(ro);
+    for (iter->Seek(start_key); iter->Valid() && iter->key().compare(end_key) < 0;
+         iter->Next()) {
+      keys.push_back(iter->key().ToString());
+    }
+    delete iter;
+    WriteBatch batch;
+    for (const auto& k : keys) batch.Delete(k);
+    return Write(options, &batch);
+  }
   Iterator* NewIterator(const ReadOptions& options) override {
     if (options.snapshot == nullptr) {
       KVMap* saved = new KVMap;
