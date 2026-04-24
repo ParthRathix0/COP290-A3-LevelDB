@@ -48,6 +48,7 @@ class DBImpl : public DB {
   bool GetProperty(const Slice& property, std::string* value) override;
   void GetApproximateSizes(const Range* range, int n, uint64_t* sizes) override;
   void CompactRange(const Slice* begin, const Slice* end) override;
+  Status ForceFullCompact() override;
 
   // Extra methods (for testing) that are not in the public DB interface
 
@@ -99,6 +100,18 @@ class DBImpl : public DB {
     int64_t micros;
     int64_t bytes_read;
     int64_t bytes_written;
+  };
+
+  struct FullCompactionStats {
+    FullCompactionStats& Add(const FullCompactionStats& other);
+    FullCompactionStats& Add(const CompactionStats& other);
+    FullCompactionStats& Sub(const FullCompactionStats& other);
+
+    size_t compactions_executed = 0;
+    size_t input_file_count = 0;
+    size_t output_file_count = 0;
+    uint64_t bytes_read = 0;
+    uint64_t bytes_written = 0;
   };
 
   Iterator* NewInternalIterator(const ReadOptions&,
@@ -155,6 +168,8 @@ class DBImpl : public DB {
     return internal_comparator_.user_comparator();
   }
 
+  void AddLevelStats(const size_t level, const CompactionStats& stats) EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+
   // Constant after construction
   Env* const env_;
   const InternalKeyComparator internal_comparator_;
@@ -203,6 +218,8 @@ class DBImpl : public DB {
   Status bg_error_ GUARDED_BY(mutex_);
 
   CompactionStats stats_[config::kNumLevels] GUARDED_BY(mutex_);
+
+  std::optional<FullCompactionStats> full_compaction_stats_ GUARDED_BY(mutex_);
 };
 
 // Sanitize db options.  The caller should delete result.info_log if

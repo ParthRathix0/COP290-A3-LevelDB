@@ -2169,6 +2169,8 @@ class ModelDB : public DB {
   }
   void CompactRange(const Slice* start, const Slice* end) override {}
 
+  Status ForceFullCompact() override {return Status::OK();}
+
  private:
   class ModelIter : public Iterator {
    public:

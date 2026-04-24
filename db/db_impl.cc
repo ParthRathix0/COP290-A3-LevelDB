@@ -8,9 +8,12 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <set>
 #include <string>
 #include <vector>
+#include <sstream>
+#include <cinttypes>
 
 #include "db/builder.h"
 #include "db/db_iter.h"
@@ -542,7 +545,9 @@ Status DBImpl::WriteLevel0Table(MemTable* mem, VersionEdit* edit,
   CompactionStats stats;
   stats.micros = env_->NowMicros() - start_micros;
   stats.bytes_written = meta.file_size;
-  stats_[level].Add(stats);
+
+  AddLevelStats(level, stats);
+  // stats_[level].Add(stats);
   return s;
 }
 
@@ -596,8 +601,134 @@ void DBImpl::CompactRange(const Slice* begin, const Slice* end) {
   }
 }
 
-void DBImpl::TEST_CompactRange(int level, const Slice* begin,
-                               const Slice* end) {
+Status DBImpl::ForceFullCompact() {
+  {
+    MutexLock l(&mutex_);
+
+    full_compaction_stats_ = FullCompactionStats{};
+
+    if (shutting_down_.load(std::memory_order_acquire)) {
+      return Status::IOError("Deleting DB during full compaction");
+    }
+
+    if (!bg_error_.ok()) {
+      return bg_error_;
+    }
+  }
+
+  if (Status status = TEST_CompactMemTable(); !status.ok()) {
+    return status;
+  }
+
+  for (int level = 0; level < config::kNumLevels - 1; level++) {
+    // Compact full level
+    TEST_CompactRange(level, nullptr, nullptr);
+
+    MutexLock l(&mutex_);
+    if (shutting_down_.load(std::memory_order_acquire)) {
+      std::stringstream ss{};
+      ss << "Deleting DB during full compaction (level: " << level << ")";
+      return Status::IOError(ss.str());
+    }
+
+    if (!bg_error_.ok()) {
+      return bg_error_;
+    }
+  }
+
+  MutexLock l(&mutex_);
+
+  // The PRIu64 macro gives the code for `uint64_t` based on the compiler.
+  Log(options_.info_log,
+    "Manual full compaction: \n"
+    "Total compactions: %zu\n"
+    "Input files:       %zu\n"
+    "Output files:      %zu\n"
+    "Bytes read:        %" PRIu64 "\n"
+    "Bytes written:     %" PRIu64 "\n",
+    full_compaction_stats_->compactions_executed,
+    full_compaction_stats_->input_file_count,
+    full_compaction_stats_->output_file_count,
+    full_compaction_stats_->bytes_read,
+    full_compaction_stats_->bytes_written);
+
+  return Status::OK();
+}
+
+// Status DBImpl::ForceFullCompact() {
+//
+//
+//   int max_level_with_files = 1;
+//   std::array<CompactionStats, 7> initial_stats;
+//
+//   MutexLock l(&mutex_);
+//
+//   if (background_compaction_scheduled_) {
+//     // Already scheduled
+//     return Status::NotSupported("Compaction already scheduled.");
+//   }
+//
+//   if (shutting_down_.load(std::memory_order_acquire)) {
+//     // DB is being deleted; no more background compactions
+//     return Status::NotSupported("DB is being deleted.");
+//   }
+//
+//   if (!bg_error_.ok()) {
+//     // Already got an error; no more changes
+//     return Status::IOError("Previous compaction error.");
+//   }
+//
+//   if (imm_ != nullptr) {
+//     background_work_finished_signal_.Wait();
+//   }
+//
+//   background_compaction_scheduled_ = true;
+//
+//   for (size_t i = 0; i < 7; ++i) {
+//     initial_stats[i] = stats_[i];
+//   }
+//
+//   Version* base = versions_->current();
+//   for (int level = 1; level < config::kNumLevels; level++) {
+//     if (base->NumFiles(level) != 0) {
+//       max_level_with_files = level;
+//     }
+//   }
+//
+//   {
+//     mutex_.Unlock();
+//     auto s = TEST_CompactMemTable();
+//     s
+//     mutex_.Lock();
+//   }
+//
+//   ManualCompaction* old_manual = manual_compaction_;
+//
+//   for (int level = 0; level < max_level_with_files; level++) {
+//     ManualCompaction manual;
+//     manual.level = level;
+//     manual.done = false;
+//     manual.begin = nullptr;
+//     manual.end = nullptr;
+//
+//     manual_compaction_ = &manual;
+//     MaybeScheduleCompaction();
+//     manual_compaction_ = nullptr;
+//   }
+//
+//   if (manual_compaction_ != nullptr) {
+//     manual_compaction_ = old_manual;
+//   }
+//
+//   std::array<CompactionStats, 7> final_stats;
+//   for (size_t i = 0; i < 7; ++i) {
+//     final_stats[i] = stats_[i];
+//   }
+//
+//   return Status::OK();
+// }
+
+void DBImpl::TEST_CompactRange(int level, const Slice* begin, const Slice* end) {
   assert(level >= 0);
   assert(level + 1 < config::kNumLevels);
 
@@ -745,6 +876,12 @@ void DBImpl::BackgroundCompaction() {
     status = versions_->LogAndApply(c->edit(), &mutex_);
     if (!status.ok()) {
       RecordBackgroundError(status);
+    } else if (full_compaction_stats_.has_value()) {
+      full_compaction_stats_->Add({
+        .compactions_executed = 1,
+        .input_file_count = 1,
+        .output_file_count = 1,
+      });
     }
     VersionSet::LevelSummaryStorage tmp;
     Log(options_.info_log, "Moved #%lld to level-%d %lld bytes %s: %s\n",
@@ -756,6 +893,14 @@ void DBImpl::BackgroundCompaction() {
     status = DoCompactionWork(compact);
     if (!status.ok()) {
       RecordBackgroundError(status);
+    } else if (full_compaction_stats_.has_value()) {
+      FullCompactionStats stats_change;
+
+      stats_change.compactions_executed = 1;
+      stats_change.input_file_count = c->num_input_files(0) - c->num_input_files(1);
+      stats_change.output_file_count = compact->outputs.size();
+
+      full_compaction_stats_->Add(stats_change);
     }
     CleanupCompaction(compact);
     c->ReleaseInputs();
@@ -893,6 +1038,15 @@ Status DBImpl::InstallCompactionResults(CompactionState* compact) {
                                          out.smallest, out.largest);
   }
   return versions_->LogAndApply(compact->compaction->edit(), &mutex_);
+}
+void DBImpl::AddLevelStats(const size_t level, const CompactionStats& stats) {
+  mutex_.AssertHeld();
+
+  stats_[level].Add(stats);
+
+  if (full_compaction_stats_) {
+    full_compaction_stats_->Add(stats);
+  }
 }
 
 Status DBImpl::DoCompactionWork(CompactionState* compact) {
@@ -1043,7 +1197,8 @@ Status DBImpl::DoCompactionWork(CompactionState* compact) {
   }
 
   mutex_.Lock();
-  stats_[compact->compaction->level() + 1].Add(stats);
+  AddLevelStats(compact->compaction->level() + 1, stats);
+  // stats_[compact->compaction->level() + 1].Add(stats);
 
   if (status.ok()) {
     status = InstallCompactionResults(compact);
@@ -1079,6 +1234,37 @@ static void CleanupIteratorState(void* arg1, void* arg2) {
 }
 
 }  // anonymous namespace
+
+// DBImpl::FullCompactionStats::FullCompactionStats()
+//     : compactions_executed(0),
+//       input_file_count(0),
+//       output_file_count(0),
+//       bytes_read(0),
+//       bytes_written(0) {}
+DBImpl::FullCompactionStats& DBImpl::FullCompactionStats::Add(
+    const FullCompactionStats& other) {
+  compactions_executed += other.compactions_executed;
+  input_file_count += other.input_file_count;
+  output_file_count += other.output_file_count;
+  bytes_read += other.bytes_read;
+  bytes_written += other.bytes_written;
+  return *this;
+}
+DBImpl::FullCompactionStats& DBImpl::FullCompactionStats::Add(
+    const CompactionStats& other) {
+  bytes_read += other.bytes_read;
+  bytes_written += other.bytes_written;
+  return *this;
+}
+DBImpl::FullCompactionStats& DBImpl::FullCompactionStats::Sub(
+    const FullCompactionStats& other) {
+  compactions_executed -= other.compactions_executed;
+  input_file_count -= other.input_file_count;
+  output_file_count -= other.output_file_count;
+  bytes_read -= other.bytes_read;
+  bytes_written -= other.bytes_written;
+  return *this;
+}
 
 Iterator* DBImpl::NewInternalIterator(const ReadOptions& options,
                                       SequenceNumber* latest_snapshot,
