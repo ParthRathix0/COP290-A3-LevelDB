@@ -547,7 +547,6 @@ Status DBImpl::WriteLevel0Table(MemTable* mem, VersionEdit* edit,
   stats.bytes_written = meta.file_size;
 
   AddLevelStats(level, stats);
-  // stats_[level].Add(stats);
   return s;
 }
 
@@ -1142,7 +1141,6 @@ Status DBImpl::DoCompactionWork(CompactionState* compact) {
 
   mutex_.Lock();
   AddLevelStats(compact->compaction->level() + 1, stats);
-  // stats_[compact->compaction->level() + 1].Add(stats);
 
   if (status.ok()) {
     status = InstallCompactionResults(compact);
@@ -1179,12 +1177,6 @@ static void CleanupIteratorState(void* arg1, void* arg2) {
 
 }  // anonymous namespace
 
-// DBImpl::FullCompactionStats::FullCompactionStats()
-//     : compactions_executed(0),
-//       input_file_count(0),
-//       output_file_count(0),
-//       bytes_read(0),
-//       bytes_written(0) {}
 DBImpl::FullCompactionStats& DBImpl::FullCompactionStats::Add(
     const FullCompactionStats& other) {
   compactions_executed += other.compactions_executed;
@@ -1192,21 +1184,6 @@ DBImpl::FullCompactionStats& DBImpl::FullCompactionStats::Add(
   output_file_count += other.output_file_count;
   bytes_read += other.bytes_read;
   bytes_written += other.bytes_written;
-  return *this;
-}
-DBImpl::FullCompactionStats& DBImpl::FullCompactionStats::Add(
-    const CompactionStats& other) {
-  bytes_read += other.bytes_read;
-  bytes_written += other.bytes_written;
-  return *this;
-}
-DBImpl::FullCompactionStats& DBImpl::FullCompactionStats::Sub(
-    const FullCompactionStats& other) {
-  compactions_executed -= other.compactions_executed;
-  input_file_count -= other.input_file_count;
-  output_file_count -= other.output_file_count;
-  bytes_read -= other.bytes_read;
-  bytes_written -= other.bytes_written;
   return *this;
 }
 

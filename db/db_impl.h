@@ -112,8 +112,6 @@ class DBImpl : public DB {
 
   struct FullCompactionStats {
     FullCompactionStats& Add(const FullCompactionStats& other);
-    FullCompactionStats& Add(const CompactionStats& other);
-    FullCompactionStats& Sub(const FullCompactionStats& other);
 
     size_t compactions_executed = 0;
     size_t input_file_count = 0;
