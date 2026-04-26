@@ -161,7 +161,16 @@ class LEVELDB_EXPORT DB {
   //    db->CompactRange(nullptr, nullptr);
   virtual void CompactRange(const Slice* begin, const Slice* end) = 0;
 
-  virtual Status ForceFullCompact() = 0;
+  // Force a synchronous full compaction of all the levels of the database.
+  // This blocks other operations during the compaction.
+  //
+  // This also logs compaction statistics, namely:
+  // - Number of compactions executed
+  // - Number of input files
+  // - Number of output files
+  // - Total bytes read during compaction
+  // - Total bytes written during compaction
+  virtual Status ForceFullCompaction() = 0;
 };
 
 // Destroy the contents of the specified database.

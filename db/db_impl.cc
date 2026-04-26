@@ -601,7 +601,7 @@ void DBImpl::CompactRange(const Slice* begin, const Slice* end) {
   }
 }
 
-Status DBImpl::ForceFullCompact() {
+Status DBImpl::ForceFullCompaction() {
   {
     MutexLock l(&mutex_);
 
@@ -877,11 +877,12 @@ void DBImpl::BackgroundCompaction() {
     if (!status.ok()) {
       RecordBackgroundError(status);
     } else if (full_compaction_stats_.has_value()) {
-      full_compaction_stats_->Add({
-        .compactions_executed = 1,
-        .input_file_count = 1,
-        .output_file_count = 1,
-      });
+      FullCompactionStats full_stats{};
+      full_stats.compactions_executed = 1;
+      full_stats.input_file_count = 1;
+      full_stats.output_file_count = 1;
+
+      full_compaction_stats_->Add(full_stats);
     }
     VersionSet::LevelSummaryStorage tmp;
     Log(options_.info_log, "Moved #%lld to level-%d %lld bytes %s: %s\n",
@@ -897,7 +898,7 @@ void DBImpl::BackgroundCompaction() {
       FullCompactionStats stats_change;
 
       stats_change.compactions_executed = 1;
-      stats_change.input_file_count = c->num_input_files(0) - c->num_input_files(1);
+      stats_change.input_file_count = c->num_input_files(0) + c->num_input_files(1);
       stats_change.output_file_count = compact->outputs.size();
 
       full_compaction_stats_->Add(stats_change);
