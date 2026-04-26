@@ -2147,7 +2147,10 @@ class ModelDB : public DB {
          iter->Next()) {
       keys.push_back(iter->key().ToString());
     }
+    Status s = iter->status();
     delete iter;
+    if (!s.ok()) return s;
+    if (keys.empty()) return Status::OK();
     WriteBatch batch;
     for (const auto& k : keys) batch.Delete(k);
     return Write(options, &batch);

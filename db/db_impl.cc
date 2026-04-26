@@ -638,95 +638,35 @@ Status DBImpl::ForceFullCompaction() {
 
   MutexLock l(&mutex_);
 
-  // The PRIu64 macro gives the code for `uint64_t` based on the compiler.
   Log(options_.info_log,
-    "Manual full compaction: \n"
-    "Total compactions: %zu\n"
-    "Input files:       %zu\n"
-    "Output files:      %zu\n"
-    "Bytes read:        %" PRIu64 "\n"
-    "Bytes written:     %" PRIu64 "\n",
+    "Manual full compaction: "
+    "compactions=%zu input_files=%zu output_files=%zu "
+    "bytes_read=%" PRIu64 " bytes_written=%" PRIu64,
     full_compaction_stats_->compactions_executed,
     full_compaction_stats_->input_file_count,
     full_compaction_stats_->output_file_count,
     full_compaction_stats_->bytes_read,
     full_compaction_stats_->bytes_written);
 
+  fprintf(stdout,
+    "--- Manual Full Compaction Statistics ---\n"
+    "Number of compactions executed: %zu\n"
+    "Number of input files:          %zu\n"
+    "Number of output files:         %zu\n"
+    "Total bytes read:               %" PRIu64 "\n"
+    "Total bytes written:            %" PRIu64 "\n"
+    "-----------------------------------------\n",
+    full_compaction_stats_->compactions_executed,
+    full_compaction_stats_->input_file_count,
+    full_compaction_stats_->output_file_count,
+    full_compaction_stats_->bytes_read,
+    full_compaction_stats_->bytes_written);
+  fflush(stdout);
+
+  full_compaction_stats_.reset();
+
   return Status::OK();
 }
-
-// Status DBImpl::ForceFullCompact() {
-//
-//
-//   int max_level_with_files = 1;
-//   std::array<CompactionStats, 7> initial_stats;
-//
-//   MutexLock l(&mutex_);
-//
-//   if (background_compaction_scheduled_) {
-//     // Already scheduled
-//     return Status::NotSupported("Compaction already scheduled.");
-//   }
-//
-//   if (shutting_down_.load(std::memory_order_acquire)) {
-//     // DB is being deleted; no more background compactions
-//     return Status::NotSupported("DB is being deleted.");
-//   }
-//
-//   if (!bg_error_.ok()) {
-//     // Already got an error; no more changes
-//     return Status::IOError("Previous compaction error.");
-//   }
-//
-//   if (imm_ != nullptr) {
-//     background_work_finished_signal_.Wait();
-//   }
-//
-//   background_compaction_scheduled_ = true;
-//
-//   for (size_t i = 0; i < 7; ++i) {
-//     initial_stats[i] = stats_[i];
-//   }
-//
-//   Version* base = versions_->current();
-//   for (int level = 1; level < config::kNumLevels; level++) {
-//     if (base->NumFiles(level) != 0) {
-//       max_level_with_files = level;
-//     }
-//   }
-//
-//   {
-//     mutex_.Unlock();
-//     auto s = TEST_CompactMemTable();
-//     s
-//     mutex_.Lock();
-//   }
-//
-//   ManualCompaction* old_manual = manual_compaction_;
-//
-//   for (int level = 0; level < max_level_with_files; level++) {
-//     ManualCompaction manual;
-//     manual.level = level;
-//     manual.done = false;
-//     manual.begin = nullptr;
-//     manual.end = nullptr;
-//
-//     manual_compaction_ = &manual;
-//     MaybeScheduleCompaction();
-//     manual_compaction_ = nullptr;
-//   }
-//
-//   if (manual_compaction_ != nullptr) {
-//     manual_compaction_ = old_manual;
-//   }
-//
-//   std::array<CompactionStats, 7> final_stats;
-//   for (size_t i = 0; i < 7; ++i) {
-//     final_stats[i] = stats_[i];
-//   }
-//
-//   return Status::OK();
-// }
 
 void DBImpl::TEST_CompactRange(int level, const Slice* begin, const Slice* end) {
   assert(level >= 0);
@@ -881,7 +821,8 @@ void DBImpl::BackgroundCompaction() {
       full_stats.compactions_executed = 1;
       full_stats.input_file_count = 1;
       full_stats.output_file_count = 1;
-
+      full_stats.bytes_read = f->file_size;
+      full_stats.bytes_written = f->file_size;
       full_compaction_stats_->Add(full_stats);
     }
     VersionSet::LevelSummaryStorage tmp;
@@ -896,11 +837,17 @@ void DBImpl::BackgroundCompaction() {
       RecordBackgroundError(status);
     } else if (full_compaction_stats_.has_value()) {
       FullCompactionStats stats_change;
-
       stats_change.compactions_executed = 1;
       stats_change.input_file_count = c->num_input_files(0) + c->num_input_files(1);
       stats_change.output_file_count = compact->outputs.size();
-
+      for (int which = 0; which < 2; which++) {
+        for (int i = 0; i < c->num_input_files(which); i++) {
+          stats_change.bytes_read += c->input(which, i)->file_size;
+        }
+      }
+      for (size_t i = 0; i < compact->outputs.size(); i++) {
+        stats_change.bytes_written += compact->outputs[i].file_size;
+      }
       full_compaction_stats_->Add(stats_change);
     }
     CleanupCompaction(compact);
@@ -1044,10 +991,6 @@ void DBImpl::AddLevelStats(const size_t level, const CompactionStats& stats) {
   mutex_.AssertHeld();
 
   stats_[level].Add(stats);
-
-  if (full_compaction_stats_) {
-    full_compaction_stats_->Add(stats);
-  }
 }
 
 Status DBImpl::DoCompactionWork(CompactionState* compact) {
