@@ -226,6 +226,10 @@ class DBImpl : public DB {
   CompactionStats stats_[config::kNumLevels] GUARDED_BY(mutex_);
 
   std::optional<FullCompactionStats> full_compaction_stats_ GUARDED_BY(mutex_);
+
+  // When true, reads and writes block until full compaction completes.
+  bool full_compaction_running_ GUARDED_BY(mutex_);
+  port::CondVar full_compaction_cv_ GUARDED_BY(mutex_);
 };
 
 // Sanitize db options.  The caller should delete result.info_log if

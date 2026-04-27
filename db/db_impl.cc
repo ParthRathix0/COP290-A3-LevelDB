@@ -150,7 +150,9 @@ DBImpl::DBImpl(const Options& raw_options, const std::string& dbname)
       background_compaction_scheduled_(false),
       manual_compaction_(nullptr),
       versions_(new VersionSet(dbname_, &options_, table_cache_,
-                               &internal_comparator_)) {}
+                               &internal_comparator_)),
+      full_compaction_running_(false),
+      full_compaction_cv_(&mutex_) {}
 
 DBImpl::~DBImpl() {
   // Wait for background work to finish.
@@ -604,18 +606,26 @@ Status DBImpl::ForceFullCompaction() {
   {
     MutexLock l(&mutex_);
 
+    full_compaction_running_ = true;
     full_compaction_stats_ = FullCompactionStats{};
 
     if (shutting_down_.load(std::memory_order_acquire)) {
+      full_compaction_running_ = false;
+      full_compaction_cv_.SignalAll();
       return Status::IOError("Deleting DB during full compaction");
     }
 
     if (!bg_error_.ok()) {
+      full_compaction_running_ = false;
+      full_compaction_cv_.SignalAll();
       return bg_error_;
     }
   }
 
   if (Status status = TEST_CompactMemTable(); !status.ok()) {
+    MutexLock l(&mutex_);
+    full_compaction_running_ = false;
+    full_compaction_cv_.SignalAll();
     return status;
   }
 
@@ -627,10 +637,14 @@ Status DBImpl::ForceFullCompaction() {
     if (shutting_down_.load(std::memory_order_acquire)) {
       std::stringstream ss{};
       ss << "Deleting DB during full compaction (level: " << level << ")";
+      full_compaction_running_ = false;
+      full_compaction_cv_.SignalAll();
       return Status::IOError(ss.str());
     }
 
     if (!bg_error_.ok()) {
+      full_compaction_running_ = false;
+      full_compaction_cv_.SignalAll();
       return bg_error_;
     }
   }
@@ -663,6 +677,8 @@ Status DBImpl::ForceFullCompaction() {
   fflush(stdout);
 
   full_compaction_stats_.reset();
+  full_compaction_running_ = false;
+  full_compaction_cv_.SignalAll();
 
   return Status::OK();
 }
@@ -1191,6 +1207,9 @@ Iterator* DBImpl::NewInternalIterator(const ReadOptions& options,
                                       SequenceNumber* latest_snapshot,
                                       uint32_t* seed) {
   mutex_.Lock();
+  while (full_compaction_running_) {
+    full_compaction_cv_.Wait();
+  }
   *latest_snapshot = versions_->LastSequence();
 
   // Collect together all needed child iterators
@@ -1229,6 +1248,9 @@ Status DBImpl::Get(const ReadOptions& options, const Slice& key,
                    std::string* value) {
   Status s;
   MutexLock l(&mutex_);
+  while (full_compaction_running_) {
+    full_compaction_cv_.Wait();
+  }
   SequenceNumber snapshot;
   if (options.snapshot != nullptr) {
     snapshot =
@@ -1360,6 +1382,13 @@ Status DBImpl::Write(const WriteOptions& options, WriteBatch* updates) {
   w.done = false;
 
   MutexLock l(&mutex_);
+  // Block external writes during full compaction, but allow internal
+  // compaction writes (nullptr batch is the flush signal from TEST_CompactMemTable).
+  if (updates != nullptr) {
+    while (full_compaction_running_) {
+      full_compaction_cv_.Wait();
+    }
+  }
   writers_.push_back(&w);
   while (!w.done && &w != writers_.front()) {
     w.cv.Wait();
